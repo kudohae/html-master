@@ -3,8 +3,9 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>HTML to 1080x1080 PNG 변환기</title>
+<title>HTML 다중 PNG 일괄 변환기</title>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
 <style>
   body {
     margin: 0; padding: 40px;
@@ -16,7 +17,7 @@
   
   .upload-box {
     border: 2px dashed #333; padding: 30px; border-radius: 8px;
-    background: #16162a; text-align: center; margin-bottom: 30px; width: 400px;
+    background: #16162a; text-align: center; margin-bottom: 30px; width: 450px;
   }
   input[type="file"] { display: none; }
   .file-label {
@@ -24,103 +25,157 @@
     border-radius: 4px; cursor: pointer; font-weight: bold; display: inline-block;
   }
   .file-label:hover { background: #ff5c78; }
-  #fileName { margin-top: 10px; font-size: 14px; color: #aaa; }
+  #fileStatus { margin-top: 12px; font-size: 14px; color: #aaa; line-height: 1.4; }
 
-  /* 1:1 비율 프리뷰 영역 (작업용은 원래 크기 1080x1080 고정 후 화면 표시는 축소) */
-  .preview-wrapper {
-    position: relative; width: 1080px; height: 1080px;
-    transform: scale(0.5); transform-origin: top center;
-    box-shadow: 0 20px 50px rgba(0,0,0,0.6);
-    border: 1px solid #333; overflow: hidden; display: none;
+  /* 변환 진행 상황 표시 바 */
+  .progress-container {
+    width: 450px; background: #222; border-radius: 4px; margin-bottom: 20px; display: none;
+    overflow: hidden;
   }
-  
-  /* 업로드된 HTML이 렌더링될 iframe */
-  #renderTarget {
-    width: 1080px; height: 1080px; border: none; overflow: hidden;
+  .progress-bar {
+    width: 0%; height: 10px; background: #00e676; transition: width 0.1s ease;
   }
 
-  .btn-download {
-    margin-top: -500px; /* scale(0.5)로 줄어든 여백 보정 */
+  .btn-convert {
     padding: 15px 40px; font-size: 18px; font-weight: bold;
     background: #00e676; color: #000; border: none; border-radius: 4px;
-    cursor: pointer; display: none; z-index: 10;
+    cursor: pointer; display: none;
   }
-  .btn-download:hover { background: #5efc9f; }
+  .btn-convert:hover { background: #5efc9f; }
+  .btn-convert:disabled { background: #555; color: #888; cursor: not-allowed; }
+
+  /* 화면 밖으로 완전히 숨겨진 iframe 렌더링 영역 */
+  #hiddenRenderContainer {
+    position: absolute; top: -9999px; left: -9999px;
+    width: 1080px; height: 1080px; overflow: hidden;
+  }
+  #renderTarget {
+    width: 1080px; height: 1080px; border: none;
+  }
 </style>
 </head>
 <body>
 
-  <h1>인스타그램 카드뉴스 HTML → PNG 변환기</h1>
+  <h1>인스타그램 카드뉴스 HTML 일괄 PNG 변환기 (ZIP)</h1>
   
   <div class="upload-box">
-    <label for="htmlFile" class="file-label">HTML 파일 선택</label>
-    <input type="file" id="htmlFile" accept=".html">
-    <div id="fileName">선택된 파일 없음</div>
+    <label for="htmlFiles" class="file-label">HTML 파일들 선택 (중복 선택 가능)</label>
+    <input type="file" id="htmlFiles" accept=".html" multiple>
+    <div id="fileStatus">선택된 파일 없음</div>
   </div>
 
-  <div class="preview-wrapper" id="previewWrapper">
+  <div class="progress-container" id="progressContainer">
+    <div class="progress-bar" id="progressBar"></div>
+  </div>
+
+  <button class="btn-convert" id="convertBtn" onclick="processBatch()">PNG 변환 및 ZIP 다운로드</button>
+
+  <div id="hiddenRenderContainer">
     <iframe id="renderTarget"></iframe>
   </div>
 
-  <button class="btn-download" id="downloadBtn" onclick="downloadPNG()">PNG 이미지로 다운로드</button>
-
   <script>
-    const fileInput = document.getElementById('htmlFile');
-    const fileNameDiv = document.getElementById('fileName');
-    const previewWrapper = document.getElementById('previewWrapper');
+    const fileInput = document.getElementById('htmlFiles');
+    const fileStatus = document.getElementById('fileStatus');
+    const convertBtn = document.getElementById('convertBtn');
+    const progressContainer = document.getElementById('progressContainer');
+    const progressBar = document.getElementById('progressBar');
     const iframe = document.getElementById('renderTarget');
-    const downloadBtn = document.getElementById('downloadBtn');
+
+    let selectedFiles = [];
 
     fileInput.addEventListener('change', function(e) {
-      const file = e.target.files[0];
-      if (!file) return;
+      selectedFiles = Array.from(e.target.files);
+      if (selectedFiles.length === 0) {
+        fileStatus.textContent = "선택된 파일 없음";
+        convertBtn.style.display = 'none';
+        return;
+      }
 
-      fileNameDiv.textContent = file.name;
+      // 파일 목록 및 개수 표시
+      const fileNames = selectedFiles.map(f => f.name).join('<br>');
+      fileStatus.innerHTML = `<strong>총 ${selectedFiles.length}개의 파일 선택됨:</strong><br>${fileNames}`;
+      convertBtn.style.display = 'block';
+      convertBtn.disabled = false;
+      progressContainer.style.display = 'none';
+      progressBar.style.width = '0%';
+    });
 
-      const reader = new FileReader();
-      reader.onload = function(event) {
-        const htmlContent = event.target.result;
+    // 파일을 순차적으로 읽고 렌더링하여 캡처하는 핵심 비동기 함수
+    async function processBatch() {
+      if (selectedFiles.length === 0) return;
+
+      convertBtn.disabled = true;
+      progressContainer.style.display = 'block';
+      
+      const zip = new JSZip();
+      const iframeDoc = iframe.contentDocument || iframe.contentWindow.document;
+
+      for (let i = 0; i < selectedFiles.length; i++) {
+        const file = selectedFiles[i];
         
-        // iframe 내부 문서 초기화 및 내용 주입
-        const iframeDoc = iframe.contentDocument || iframe.contentWindow.document;
+        // 1. 프로그레스 바 갱신
+        const percent = Math.round((i / selectedFiles.length) * 100);
+        progressBar.style.width = `${percent}%`;
+        fileStatus.innerHTML = `처리 중 (${i + 1}/${selectedFiles.length}): <br><strong>${file.name}</strong>`;
+
+        // 2. 파일 텍스트 읽기 완료 시점 동기화 처리
+        const htmlContent = await readFileAsText(file);
+
+        // 3. iframe에 마운트 후 스타일 강제 보정
         iframeDoc.open();
         iframeDoc.write(htmlContent);
         iframeDoc.close();
 
-        // UI 표시 전환
-        previewWrapper.style.display = 'block';
-        downloadBtn.style.display = 'block';
-      };
-      reader.readAsText(file);
-    });
+        const targetElement = iframeDoc.body;
+        targetElement.style.width = '1080px';
+        targetElement.style.height = '1080px';
+        targetElement.style.margin = '0';
+        targetElement.style.padding = '0';
+        targetElement.style.overflow = 'hidden';
 
-    function downloadPNG() {
-      // iframe 내부의 body 요소를 캡처 대상으로 지정
-      const iframeDoc = iframe.contentDocument || iframe.contentWindow.document;
-      const targetElement = iframeDoc.body;
+        // 렌더링 대기 안정을 위해 미세한 딜레이 부여
+        await new Promise(resolve => setTimeout(resolve, 100));
 
-      // 크기 강제 고정 스타일 설정 (혹시 모를 여백 깨짐 방지)
-      targetElement.style.width = '1080px';
-      targetElement.style.height = '1080px';
-      targetElement.style.margin = '0';
-      targetElement.style.padding = '0';
+        // 4. html2canvas로 캡처 진행
+        const canvas = await html2canvas(targetElement, {
+          width: 1080,
+          height: 1080,
+          scale: 2, // 2160x2160 해상도로 출력
+          useCORS: true,
+          backgroundColor: null,
+          logging: false
+        });
 
-      html2canvas(targetElement, {
-        width: 1080,
-        height: 1080,
-        scale: 2, // 인스타 업로드용 고해상도(2160x2160) 파일 생성
-        useCORS: true,
-        backgroundColor: null,
-        // iframe 내부 리소스 렌더링을 위한 옵션
-        logging: false
-      }).then(canvas => {
+        // 5. canvas를 Base64 데이터로 추출하여 ZIP 객체에 파일 추가
+        const imgData = canvas.toDataURL('image/png').split(',')[1];
+        const pngFileName = file.name.replace(/\.html$/i, '') + '.png';
+        zip.file(pngFileName, imgData, {base64: true});
+      }
+
+      // 완료 상태 유도
+      progressBar.style.width = '100%';
+      fileStatus.innerHTML = '압축 파일 생성 중... 잠시만 기다려주세요.';
+
+      // 6. 일괄 작업 후 ZIP 생성 및 다운로드 트리거
+      zip.generateAsync({type: 'blob'}).then(function(content) {
         const link = document.createElement('a');
-        link.download = `cardnews_${Date.now()}.png`;
-        link.href = canvas.toDataURL('image/png');
+        link.download = `cardnews_batch_${Date.now()}.zip`;
+        link.href = URL.createObjectURL(content);
         link.click();
-      }).catch(err => {
-        alert('이미지 변환 중 오류가 발생했습니다. 외부 웹폰트나 이미지가 차단되었을 수 있습니다.');
-        console.error(err);
+
+        fileStatus.innerHTML = `<strong>완료!</strong> 총 ${selectedFiles.length}개의 파일이 성공적으로 다운로드되었습니다.`;
+        convertBtn.disabled = false;
+      });
+    }
+
+    // FileReader를 Promise 기반으로 래핑하는 헬퍼 함수
+    function readFileAsText(file) {
+      return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = (e) => resolve(e.target.result);
+        reader.onerror = (e) => reject(e);
+        reader.readAsText(file);
       });
     }
   </script>
