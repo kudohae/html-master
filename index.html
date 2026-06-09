@@ -1,0 +1,208 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>오늘의컷 카드뉴스 생성기</title>
+<link href="https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@400;500;700;900&display=swap" rel="stylesheet">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"></script>
+<style>
+  /* 대시보드 관리자 UI 스타일 */
+  body {
+    margin: 0; padding: 20px;
+    background: #0f0f1e; color: #fff;
+    font-family: 'Noto Sans KR', sans-serif;
+    display: flex; flex-direction: column; align-items: center;
+  }
+  .controls {
+    margin-bottom: 20px; display: flex; gap: 15px;
+  }
+  button {
+    padding: 10px 20px; font-size: 16px; font-weight: 700;
+    border: none; border-radius: 4px; cursor: pointer;
+    background: #E94560; color: white; transition: 0.2s;
+  }
+  button:hover { background: #ff5c78; }
+  button.secondary { background: #333; border: 1px solid #555; }
+  button.secondary:hover { background: #444; }
+
+  /* 1:1 카드뉴스 프리뷰 컨테이너 (실제 1080x1080 크기로 고정 후 축소 시각화) */
+  .preview-container {
+    width: 1080px; height: 1080px;
+    transform: scale(0.6); transform-origin: top center;
+    border: 4px solid #333; box-shadow: 0 20px 40px rgba(0,0,0,0.5);
+    overflow: hidden; background: #1A1A2E;
+  }
+
+  /* 텍스트 실시간 수정을 위한 contenteditable 포커스 스타일 */
+  [contenteditable="true"] {
+    outline: 2px dashed rgba(233,69,96,0.5); padding: 2px; border-radius: 4px;
+  }
+  [contenteditable="true"]:focus {
+    outline: 2px solid #E94560; background: rgba(255,255,255,0.05);
+  }
+
+  /* ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+     [공통 & 표지 템플릿 스타일]
+     ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ */
+  .top-line { position: absolute; top: 0; left: 0; right: 0; height: 4px; background: #E94560; z-index: 10; }
+  
+  /* 표지 배경 */
+  .cover-bg { position: absolute; inset: 0; background: linear-gradient(135deg, #1a0a2e 0%, #2d1b69 30%, #1a1a2e 60%, #0d1520 100%); display: none; }
+  .cover-texture { position: absolute; inset: 0; background: repeating-linear-gradient(-45deg, transparent, transparent 60px, rgba(233,69,96,0.03) 60px, rgba(233,69,96,0.03) 61px); display: none; }
+  .cover-glow { position: absolute; width: 600px; height: 600px; border-radius: 50%; background: radial-gradient(circle, rgba(233,69,96,0.18) 0%, transparent 70%); top: -100px; right: -100px; display: none; }
+  .cover-glow2 { position: absolute; width: 400px; height: 400px; border-radius: 50%; background: radial-gradient(circle, rgba(100,50,200,0.15) 0%, transparent 70%); bottom: 100px; left: -80px; display: none; }
+  
+  /* 본문 글로우 배경 */
+  .content-glow-main { position: absolute; width: 600px; height: 600px; border-radius: 50%; background: radial-gradient(circle, rgba(100,50,200,0.12) 0%, transparent 65%); top: -150px; right: -150px; }
+  .content-glow-sub { position: absolute; width: 400px; height: 400px; border-radius: 50%; background: radial-gradient(circle, rgba(80,30,160,0.08) 0%, transparent 65%); bottom: -80px; left: -80px; }
+  .bg-dot { position: absolute; inset: 0; background-image: radial-gradient(rgba(255,255,255,0.03) 1px, transparent 1px); background-size: 32px 32px; }
+
+  /* 레이아웃 구조 */
+  .card-body { position: absolute; inset: 0; padding: 56px 48px; display: flex; flex-direction: column; justify-content: space-between; box-sizing: border-box; }
+  .logo { font-size: 18px; font-weight: 700; color: rgba(255,255,255,0.7); letter-spacing: 0.08em; }
+  .logo span { display: inline-block; border: 1px solid rgba(233,69,96,0.5); padding: 4px 12px; border-radius: 2px; }
+  
+  .main-section { flex: 1; display: flex; flex-direction: column; justify-content: center; padding: 40px 0; }
+  .eyebrow { font-size: 14px; font-weight: 700; color: #E94560; letter-spacing: 0.15em; text-transform: uppercase; margin-bottom: 24px; }
+  .title { font-size: 92px; font-weight: 900; color: #fff; line-height: 1.05; letter-spacing: -0.03em; word-break: keep-all; margin: 0; }
+  .title .accent { color: #E94560; }
+  .subtitle { margin-top: 28px; font-size: 22px; font-weight: 400; color: rgba(255,255,255,0.55); line-height: 1.6; word-break: keep-all; }
+  
+  .bottom-row { display: flex; justify-content: space-between; align-items: flex-end; }
+  .category { font-size: 15px; font-weight: 700; color: #E94560; background: rgba(233,69,96,0.12); border: 1px solid rgba(233,69,96,0.4); padding: 6px 14px; letter-spacing: 0.05em; }
+  .card-num { font-size: 14px; font-weight: 700; color: rgba(255,255,255,0.35); letter-spacing: 0.1em; }
+  .card-num strong { color: rgba(255,255,255,0.7); font-size: 18px; }
+
+  /* ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+     [본문 템플릿 전용 스타일 변형]
+     ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ */
+  .mode-content .preview-container { background: #1A1A2E; }
+  .mode-content .card-body { padding: 32px 48px 28px; }
+  .mode-content .logo { display: none; }
+  .mode-content .main-section { padding: 0; justify-content: flex-start; }
+  .mode-content .eyebrow { margin-bottom: 8px; border-bottom: none; padding-bottom: 0; }
+  .mode-content .header-wrap { padding-bottom: 14px; border-bottom: 1px solid rgba(255,255,255,0.08); margin-bottom: 16px; }
+  .mode-content .title { font-size: 36px; font-weight: 900; line-height: 1.25; letter-spacing: -0.02em; }
+  .mode-content .subtitle { display: none; }
+  
+  /* 본문 항목 리스트 스타일 */
+  .items-list { display: none; flex: 1; flex-direction: column; justify-content: center; }
+  .mode-content .items-list { display: flex; }
+  .item-row { display: flex; align-items: flex-start; gap: 18px; padding: 14px 0; border-bottom: 1px solid rgba(255,255,255,0.06); }
+  .item-row:last-child { border-bottom: none; }
+  .item-marker { width: 8px; height: 8px; border-radius: 50%; background: #E94560; margin-top: 12px; flex-shrink: 0; }
+  .item-text { font-size: 27px; font-weight: 400; color: rgba(255,255,255,0.88); line-height: 1.55; word-break: keep-all; margin: 0; width: 100%; }
+  .item-text strong { color: #fff; font-weight: 700; }
+  .item-text .highlight { color: #E94560; font-weight: 700; }
+
+  /* 본문 전용 하단 구조 */
+  .mode-content .bottom-row { border-top: 1px solid rgba(255,255,255,0.06); padding-top: 14px; width: 100%; }
+  .mode-content .category { display: none; }
+  .source-text { display: none; font-size: 14px; font-weight: 400; color: rgba(255,255,255,0.25); letter-spacing: 0.03em; }
+  .mode-content .source-text { display: block; }
+  .mode-content .card-num { font-size: 15px; color: rgba(255,255,255,0.3); }
+
+  /* 모드 활성화 시 배경 제어 */
+  .mode-cover .cover-bg, .mode-cover .cover-texture, .mode-cover .cover-glow, .mode-cover .cover-glow2 { display: block; }
+  .mode-cover .content-glow-main, .mode-cover .content-glow-sub { display: none; }
+</style>
+</head>
+<body class="mode-cover" id="appBody">
+
+  <div class="controls">
+    <button class="secondary" onclick="switchMode('cover')">표지(Cover) 편집</button>
+    <button class="secondary" onclick="switchMode('content')">본문(Content) 편집</button>
+    <button onclick="downloadPNG()">PNG 다운로드</button>
+  </div>
+
+  <div class="preview-container" id="captureTarget">
+    <div class="top-line"></div>
+    
+    <div class="cover-bg"></div>
+    <div class="cover-texture"></div>
+    <div class="cover-glow"></div>
+    <div class="cover-glow2"></div>
+    <div class="content-glow-main"></div>
+    <div class="content-glow-sub"></div>
+    <div class="bg-dot"></div>
+
+    <div class="card-body">
+      <div class="logo"><span>오늘의컷</span></div>
+
+      <div class="main-section">
+        <div class="header-wrap">
+          <div class="eyebrow" contenteditable="true">2026. 06. 09 — 정치</div>
+          <h1 class="title" contenteditable="true">
+            정치권 이슈<br><span class="accent" dotted="true">핵심 키워드</span> 분석
+          </h1>
+        </div>
+
+        <p class="subtitle" contenteditable="true">부제목 한 줄 요약<br>여기에 두 번째 줄 내용을 입력하세요.</p>
+
+        <div class="items-list">
+          <div class="item-row">
+            <div class="item-marker"></div>
+            <p class="item-text" contenteditable="true">첫 번째 항목. <strong>숫자·고유명사</strong>는 strong 처리 권장.</p>
+          </div>
+          <div class="item-row">
+            <div class="item-marker"></div>
+            <p class="item-text" contenteditable="true">두 번째 항목. 팩트 중심, <span class="highlight">포인트 강조</span>는 highlight 클래스로.</p>
+          </div>
+          <div class="item-row">
+            <div class="item-marker"></div>
+            <p class="item-text" contenteditable="true">세 번째 항목. 최대 2줄을 유지하는 것이 가독성에 좋습니다.</p>
+          </div>
+        </div>
+      </div>
+
+      <div class="bottom-row">
+        <div class="category" contenteditable="true">#정치</div>
+        <div class="source-text" contenteditable="true">출처 연합뉴스 · YTN · 뉴스원</div>
+        <div class="card-num"><strong contenteditable="true">01</strong> / <span contenteditable="true">04</span></div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    // 표지 템플릿과 본문 템플릿 구조 스위칭 함수
+    function switchMode(mode) {
+      const body = document.getElementById('appBody');
+      const title = document.querySelector('.title');
+      const eyebrow = document.querySelector('.eyebrow');
+      
+      if (mode === 'cover') {
+        body.className = 'mode-cover';
+        eyebrow.innerHTML = "2026. 06. 09 — 정치";
+        title.innerHTML = `제목 입력<br><span class="accent">강조 단어</span> 표지 제목`;
+      } else {
+        body.className = 'mode-content';
+        eyebrow.innerHTML = "정치 — 2026. 06. 09";
+        title.innerHTML = `소제목: 이 카드가 답하는 질문`;
+      }
+    }
+
+    // 화면의 1080x1080 요소를 캡처하여 PNG로 저장하는 함수
+    function downloadPNG() {
+      const target = document.getElementById('captureTarget');
+      
+      // 임시로 편집 점선(outline)을 숨기기 위해 포커스 해제
+      if (document.activeElement) document.activeElement.blur();
+
+      // html2canvas 옵션 설정 (폰트 및 해상도 보정)
+      html2canvas(target, {
+        width: 1080,
+        height: 1080,
+        scale: 2, // 인스타그램 업로드 시 깨짐 방지를 위해 고해상도(2배수) 랜더링
+        useCORS: true,
+        backgroundColor: null
+      }).then(canvas => {
+        const link = document.createElement('a');
+        link.download = `cardnews_${Date.now()}.png`;
+        link.href = canvas.toDataURL('image/png');
+        link.click();
+      });
+    }
+  </script>
+</body>
+</html>
